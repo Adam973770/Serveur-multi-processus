@@ -3,6 +3,8 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <signal.h>
+#include <wait.h>
 
 #include <sys/types.h>
 #include <netinet/in.h>
@@ -22,7 +24,13 @@ static int verbose = 0;
             fprintf(stderr, __VA_ARGS__);  \
     } while (0)
 
-
+void sig_child(int signo){
+    pid_t pid;
+    while ((pid = waitpid(-1, NULL, WNOHANG))>0){
+        printf("Process %d terminated\n", pid);
+    }
+}
+    
 int main(int argc, char *argv[])
 {
     struct sockaddr_in c_add;
@@ -32,6 +40,9 @@ int main(int argc, char *argv[])
     int err = 0;
     int opt;
   
+    pid_t ch;
+    struct sigaction sa;
+
     if (argc < 2)
         USR_ERR("usage: server [-v] <port>");
 
@@ -46,6 +57,11 @@ int main(int argc, char *argv[])
   
     base_sd = init_sd(myport);
 
+    sa.sa_handler = sig_child;
+    sa.sa_flags = 0;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGCHLD, &sa, NULL);
+
     while (!err) {
         addrlen = sizeof(c_add);
         curr_sd = accept(base_sd, CAST_ADDR(&c_add), &addrlen);
@@ -53,9 +69,13 @@ int main(int argc, char *argv[])
             SYS_ERR("Accept failed!");
 
         PRINT("Client connected\n");
-    
-        do_service(curr_sd);
-        close(curr_sd);  
+
+        ch = fork();
+        if (ch == 0){
+            do_service(curr_sd);
+            close(curr_sd);  
+            exit(0);
+        }
     }
     close(base_sd);
 }
