@@ -24,10 +24,12 @@ static int verbose = 0;
             fprintf(stderr, __VA_ARGS__);  \
     } while (0)
 
+int nbChilds = 0;
 void sig_child(int signo){
     pid_t pid;
     while ((pid = waitpid(-1, NULL, WNOHANG))>0){
         printf("Process %d terminated\n", pid);
+        nbChilds--;
     }
 }
     
@@ -58,7 +60,7 @@ int main(int argc, char *argv[])
     base_sd = init_sd(myport);
 
     sa.sa_handler = sig_child;
-    sa.sa_flags = 0;
+    sa.sa_flags = SA_RESTART;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGCHLD, &sa, NULL);
 
@@ -68,14 +70,19 @@ int main(int argc, char *argv[])
         if (curr_sd < 0)
             SYS_ERR("Accept failed!");
 
-        PRINT("Client connected\n");
-
+        nbChilds++;
         ch = fork();
-        if (ch == 0){
+        if (ch < 0){
+            perror("fork error");
+            exit(EXIT_FAILURE);
+        }
+        else if (ch == 0){
+            PRINT("Client connected\n");
             do_service(curr_sd);
             close(curr_sd);  
             exit(0);
         }
+        close(curr_sd);
     }
     close(base_sd);
 }
