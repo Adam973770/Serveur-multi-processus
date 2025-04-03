@@ -5,13 +5,12 @@
 #include <ctype.h>
 #include <signal.h>
 #include <wait.h>
-
 #include <sys/types.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-
 #include "utils.h"
 #include "protocol.h"
+#include <pthread.h>
 
 int init_sd(int myport);
 void do_service(int sd);
@@ -24,15 +23,47 @@ static int verbose = 0;
             fprintf(stderr, __VA_ARGS__);  \
     } while (0)
 
-int nbChilds = 0;
-void sig_child(int signo){
-    pid_t pid;
-    while ((pid = waitpid(-1, NULL, WNOHANG))>0){
-        printf("Process %d terminated\n", pid);
-        nbChilds--;
+# define MAX_CLIENTS 4
+
+struct client {
+    char pseudo[PSEUDO_SIZE];
+    int socket;
+    int actif; //0 inactif 1 actif
+};
+struct client all_clients[MAX_CLIENTS];
+int nb_clients; // nombre de clients connectés
+int index_tab; // index pour suivre position des clients dans tableau
+pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER; // mutex static
+
+
+void *body(void *arg){
+    struct sockaddr_in c_add;
+    socklen_t addrlen;
+    int base_sd = (int) arg;
+    int sd;
+    int current_index; //index du client 
+
+    pthread_mutex_lock(&mutex);
+    current_index = index_tab;
+    index_tab++;
+    pthread_mutex_unlock(&mutex);
+
+    while (1) {
+        sd = accept(base_sd, CAST_ADDR(&c_add), &addrlen);
+        if (sd < 0){
+            SYS_ERR("Accept failed!");
+        }
+        PRINT("Client connected\n");
+        do_service(sd, current_index);
+        pthread_mutex_lock(&mutex);
+        nb_clients--;
+        all_clients[current_index].actif = 0;
+        pthread_mutex_unlock(&mutex);
+        close(sd);
     }
 }
-    
+
+
 int main(int argc, char *argv[])
 {
     struct sockaddr_in c_add;
@@ -41,9 +72,10 @@ int main(int argc, char *argv[])
     int myport;
     int err = 0;
     int opt;
-  
-    pid_t ch;
-    struct sigaction sa;
+    pthread_t tid[MAX_CLIENTS];
+    pthread_mutex_init(&mutex, NULL);
+    nb_clients = 0;
+    index_tab= 0;
 
     if (argc < 2)
         USR_ERR("usage: server [-v] <port>");
@@ -59,31 +91,11 @@ int main(int argc, char *argv[])
   
     base_sd = init_sd(myport);
 
-    sa.sa_handler = sig_child;
-    sa.sa_flags = SA_RESTART;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGCHLD, &sa, NULL);
-
-    while (!err) {
-        addrlen = sizeof(c_add);
-        curr_sd = accept(base_sd, CAST_ADDR(&c_add), &addrlen);
-        if (curr_sd < 0)
-            SYS_ERR("Accept failed!");
-
-        nbChilds++;
-        ch = fork();
-        if (ch < 0){
-            perror("fork error");
-            exit(EXIT_FAILURE);
-        }
-        else if (ch == 0){
-            PRINT("Client connected\n");
-            do_service(curr_sd);
-            close(curr_sd);  
-            exit(0);
-        }
-        close(curr_sd);
+    for (int i=0; i<MAX_CLIENTS; i++){ 
+        pthread_create(&tid[i], 0, body, (void *) base_sd);
     }
+
+    while (!err); //while(1)
     close(base_sd);
 }
 
@@ -113,7 +125,7 @@ int init_sd(int myport)
     return sd;
 }
 
-void do_service(int sd)
+void do_service(int sd, int current_index)
 {
     int i, l=1;
     char buffer[MSG_SIZE];
@@ -129,7 +141,14 @@ void do_service(int sd)
     char mypseudo[PSEUDO_SIZE];
     strcpy(mypseudo, buffer);
     PRINT("Received pseudo %s\n", mypseudo);
-        
+
+    pthread_mutex_lock(&mutex);
+    strcpy(all_clients[current_index].pseudo, mypseudo);
+    all_clients[current_index].socket = sd;
+    all_clients[current_index].actif = 1;
+    nb_clients++;
+    pthread_mutex_unlock(&mutex);
+
     do {
         l = read(sd, &msg, sizeof(msg));
         if (l == 0) break;
@@ -146,6 +165,21 @@ void do_service(int sd)
         strcpy(msg.pseudo, mypseudo);
         strcpy(msg.msg, buffer);
         
-        write(sd, &msg, sizeof(msg));
+        char buf[512];
+        pthread_mutex_lock(&mutex);
+        struct client client_destinataire; //client qui vas recevoir le message
+        sprintf(buf, "<%s>", msg.pseudo);
+        strcpy(msg.pseudo, buf);
+        int socket_destinataire; // socket du destinataire
+        for (int i = 0; i<MAX_CLIENTS; i++){
+            client_destinataire = all_clients[i];
+            socket_destinataire = client_destinataire.socket;
+            //sd = socket_destinataire;
+            if (client_destinataire.actif == 1){
+                write(socket_destinataire, &msg, sizeof(msg));
+            }
+        }
+        pthread_mutex_unlock(&mutex);
     } while (1);
 }
+
