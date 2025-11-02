@@ -1,7 +1,6 @@
-# pdsplus-tp-mtc-ramjattan-numa
+# pdsplus-tp-mtc-ramjattan
 # Propriétaire du dépot :
 - Adam RAMJATTAN
-- Jonas NUMA
 
 ## Première étape : serveur multi-processus :
 ### Réalisation :
